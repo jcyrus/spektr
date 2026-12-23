@@ -197,6 +197,18 @@ pub fn render_project_tree(f: &mut Frame, area: Rect, state: &AppState) {
         Span::raw(" "),
     ]));
 
+    if state.dry_run {
+        block = block.title(
+            Line::from(Span::styled(
+                " DRY RUN ",
+                Style::default()
+                    .fg(theme::BRAND)
+                    .add_modifier(Modifier::BOLD),
+            ))
+            .alignment(Alignment::Right),
+        );
+    }
+
     if state.scanning {
         const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
         let frame = SPINNER[state.spinner_index % SPINNER.len()];
@@ -402,10 +414,22 @@ pub fn render_details_pane(f: &mut Frame, area: Rect, state: &AppState) {
             Line::from(""),
             Line::from(vec![
                 Span::styled("Targets: ", bold),
-                Span::styled("(will be deleted)", Style::default().fg(theme::DANGER)),
+                if state.dry_run {
+                    Span::styled(
+                        "(dry run — would delete)",
+                        Style::default().fg(theme::BRAND),
+                    )
+                } else {
+                    Span::styled("(will be deleted)", Style::default().fg(theme::DANGER))
+                },
             ]),
         ];
 
+        let target_color = if state.dry_run {
+            theme::BRAND
+        } else {
+            theme::DANGER
+        };
         for target in &project.targets {
             let display_text = target
                 .strip_prefix(&project.root_path)
@@ -414,7 +438,7 @@ pub fn render_details_pane(f: &mut Frame, area: Rect, state: &AppState) {
                 .to_string();
             lines.push(Line::from(vec![
                 Span::styled("  • ", Style::default().fg(theme::CHROME)),
-                Span::styled(display_text, Style::default().fg(theme::DANGER)),
+                Span::styled(display_text, Style::default().fg(target_color)),
             ]));
         }
 
@@ -477,8 +501,23 @@ pub fn render_action_pane(f: &mut Frame, area: Rect, state: &AppState) {
         ]
     } else {
         let total_size = state.total_selected_size();
+        let header = if state.dry_run {
+            Line::from(Span::styled(
+                "DRY RUN — no files will be deleted",
+                Style::default()
+                    .fg(theme::BRAND)
+                    .add_modifier(Modifier::BOLD),
+            ))
+        } else {
+            Line::from("")
+        };
+        let enter_label = if state.dry_run {
+            "preview cleanup"
+        } else {
+            "clean selected"
+        };
         vec![
-            Line::from(""),
+            header,
             Line::from(Span::styled(
                 "Total reclaimable",
                 Style::default()
@@ -495,7 +534,7 @@ pub fn render_action_pane(f: &mut Frame, area: Rect, state: &AppState) {
             key("↑/↓", "navigate"),
             key("→", "open project"),
             key("Space", "select"),
-            key("Enter", "clean selected"),
+            key("Enter", enter_label),
             key("s", "sort"),
             key("f", "filter"),
             key("Tab", "list / tree"),
@@ -532,6 +571,44 @@ pub fn render_confirmation_modal(f: &mut Frame, state: &AppState) {
                 Line::from(dim("Pick at least one with Space.")),
                 Line::from(""),
                 Line::from(dim("Press Enter or Esc to continue")),
+            ],
+        )
+    } else if state.dry_run {
+        (
+            centered_rect(60, 40, f.area()),
+            "Dry run",
+            theme::BRAND,
+            vec![
+                Line::from(""),
+                Line::from(Span::styled(
+                    "Dry run preview",
+                    Style::default()
+                        .fg(theme::BRAND)
+                        .add_modifier(Modifier::BOLD),
+                )),
+                Line::from(""),
+                Line::from(vec![
+                    dim("Would delete "),
+                    Span::styled(
+                        format!("{selected_count} projects"),
+                        Style::default().fg(theme::BRIGHT),
+                    ),
+                    dim(" totaling "),
+                    Span::styled(format_size(total_size), Style::default().fg(theme::OK)),
+                ]),
+                Line::from(""),
+                Line::from(Span::styled(
+                    "No files will be deleted.",
+                    Style::default().fg(theme::OK).add_modifier(Modifier::BOLD),
+                )),
+                Line::from(""),
+                Line::from(vec![
+                    dim("Press "),
+                    Span::styled("y", Style::default().fg(theme::OK)),
+                    dim(" to preview, "),
+                    Span::styled("n", Style::default().fg(theme::BRAND)),
+                    dim(" to cancel"),
+                ]),
             ],
         )
     } else {
@@ -612,4 +689,136 @@ fn centered_rect(percent_x: u16, percent_y: u16, r: Rect) -> Rect {
             Constraint::Percentage((100 - percent_x) / 2),
         ])
         .split(popup_layout[1])[1]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scanner::{CleanableProject, RiskLevel};
+    use ratatui::{backend::TestBackend, Terminal};
+    use std::path::PathBuf;
+
+    fn sample_state(dry_run: bool) -> AppState {
+        let root = PathBuf::from("/tmp/workspace");
+        let project_root = root.join("app");
+        let mut state = AppState::new(root, dry_run);
+        state.add_project(CleanableProject {
+            root_path: project_root.clone(),
+            strategy_name: "Node.js".to_string(),
+            targets: vec![project_root.join("node_modules")],
+            total_size: 2_000_000,
+            risk_level: RiskLevel::Low,
+        });
+        state.finish_scan();
+        state.toggle_selection();
+        state
+    }
+
+    fn buffer_text(terminal: &Terminal<TestBackend>) -> String {
+        let buf = terminal.backend().buffer();
+        let mut out = String::new();
+        for y in 0..buf.area.height {
+            for x in 0..buf.area.width {
+                out.push_str(buf[(x, y)].symbol());
+            }
+            out.push('\n');
+        }
+        out
+    }
+
+    #[test]
+    fn dry_run_widgets_show_preview_copy_and_no_deletion_warnings() {
+        let state = sample_state(true);
+        let mut terminal = Terminal::new(TestBackend::new(120, 40)).unwrap();
+
+        terminal
+            .draw(|f| {
+                let area = f.area();
+                render_project_tree(f, area, &state);
+            })
+            .unwrap();
+        let tree_text = buffer_text(&terminal);
+        assert!(tree_text.contains("DRY RUN"), "tree title:\n{tree_text}");
+
+        terminal
+            .draw(|f| {
+                let area = f.area();
+                render_details_pane(f, area, &state);
+            })
+            .unwrap();
+        let details_text = buffer_text(&terminal);
+        assert!(
+            details_text.contains("dry run"),
+            "details pane:\n{details_text}"
+        );
+        assert!(
+            !details_text.contains("(will be deleted)"),
+            "details pane:\n{details_text}"
+        );
+
+        terminal
+            .draw(|f| {
+                let area = f.area();
+                render_action_pane(f, area, &state);
+            })
+            .unwrap();
+        let action_text = buffer_text(&terminal);
+        assert!(
+            action_text.contains("DRY RUN"),
+            "action pane:\n{action_text}"
+        );
+        assert!(
+            action_text.contains("preview cleanup"),
+            "action pane:\n{action_text}"
+        );
+
+        terminal
+            .draw(|f| {
+                render_confirmation_modal(f, &state);
+            })
+            .unwrap();
+        let modal_text = buffer_text(&terminal);
+        assert!(
+            modal_text.contains("Dry run preview"),
+            "modal:\n{modal_text}"
+        );
+        assert!(
+            modal_text.contains("No files will be deleted."),
+            "modal:\n{modal_text}"
+        );
+        assert!(
+            !modal_text.contains("This cannot be undone."),
+            "modal:\n{modal_text}"
+        );
+    }
+
+    #[test]
+    fn normal_mode_widgets_keep_delete_confirmation() {
+        let state = sample_state(false);
+        let mut terminal = Terminal::new(TestBackend::new(120, 40)).unwrap();
+
+        terminal
+            .draw(|f| {
+                let area = f.area();
+                render_project_tree(f, area, &state);
+            })
+            .unwrap();
+        let tree_text = buffer_text(&terminal);
+        assert!(!tree_text.contains("DRY RUN"), "tree title:\n{tree_text}");
+
+        terminal
+            .draw(|f| {
+                render_confirmation_modal(f, &state);
+            })
+            .unwrap();
+        let modal_text = buffer_text(&terminal);
+        assert!(
+            modal_text.contains("Confirm deletion"),
+            "modal:\n{modal_text}"
+        );
+        assert!(
+            modal_text.contains("This cannot be undone."),
+            "modal:\n{modal_text}"
+        );
+    }
 }

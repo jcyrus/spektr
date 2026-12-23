@@ -19,7 +19,7 @@ use std::{io, sync::mpsc::Receiver, time::Duration};
 
 use std::path::PathBuf;
 
-pub fn run_tui(rx: Receiver<ScanEvent>, scan_path: PathBuf) -> Result<AppState> {
+pub fn run_tui(rx: Receiver<ScanEvent>, scan_path: PathBuf, dry_run: bool) -> Result<AppState> {
     // Setup terminal
     enable_raw_mode()?;
     let mut stdout = io::stdout();
@@ -27,7 +27,7 @@ pub fn run_tui(rx: Receiver<ScanEvent>, scan_path: PathBuf) -> Result<AppState> 
     let backend = CrosstermBackend::new(stdout);
     let mut terminal = Terminal::new(backend)?;
 
-    let mut state = AppState::new(scan_path);
+    let mut state = AppState::new(scan_path, dry_run);
     let mut should_quit = false;
 
     // Main event loop
@@ -82,7 +82,7 @@ pub fn run_tui(rx: Receiver<ScanEvent>, scan_path: PathBuf) -> Result<AppState> 
                 // In confirmation modal
                 match app_event {
                     AppEvent::ConfirmAction => {
-                        // User pressed 'y' or Enter - confirm deletion
+                        // User pressed 'y' or Enter - confirm cleanup (or dry-run preview)
                         if state.selected_count() > 0 {
                             state.confirm_deletion();
                             should_quit = true;
