@@ -166,17 +166,27 @@ fn run_tui_mode(scan_path: &std::path::Path, dry_run: bool) -> Result<()> {
     Ok(())
 }
 
+fn project_noun(count: usize) -> &'static str {
+    if count == 1 {
+        "project"
+    } else {
+        "projects"
+    }
+}
+
 fn execute_cleanup(
     selected: &[scanner::CleanableProject],
     dry_run: bool,
     out: &mut impl std::io::Write,
 ) -> Result<()> {
+    let noun = project_noun(selected.len());
     if dry_run {
         let total_size: u64 = selected.iter().map(|p| p.total_size).sum();
         writeln!(
             out,
-            "\n🔍 Dry run — would delete {} project(s) ({}):",
+            "\n🔍 Dry run — would delete {} {} ({}):",
             selected.len(),
+            noun,
             format_size(total_size)
         )?;
         for project in selected {
@@ -196,7 +206,7 @@ fn execute_cleanup(
         return Ok(());
     }
 
-    writeln!(out, "\n🗑️  Deleting {} projects...", selected.len())?;
+    writeln!(out, "\n🗑️  Deleting {} {}...", selected.len(), noun)?;
 
     for project in selected {
         writeln!(out, "   Deleting: {}", project.root_path.display())?;
@@ -248,6 +258,7 @@ mod tests {
         assert!(blob.exists(), "dry run must keep files inside target");
         let text = String::from_utf8(out).unwrap();
         assert!(text.contains("Dry run"), "output:\n{text}");
+        assert!(text.contains("1 project ("), "output:\n{text}");
         assert!(text.contains("no files were deleted"), "output:\n{text}");
         assert!(
             text.contains(&target.display().to_string()),

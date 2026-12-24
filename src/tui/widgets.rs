@@ -38,6 +38,14 @@ fn dim(text: impl Into<String>) -> Span<'static> {
     Span::styled(text.into(), Style::default().fg(theme::DIM))
 }
 
+fn project_noun(count: usize) -> &'static str {
+    if count == 1 {
+        "project"
+    } else {
+        "projects"
+    }
+}
+
 pub fn render_project_tree(f: &mut Frame, area: Rect, state: &AppState) {
     let inner_width = area.width.saturating_sub(2) as usize;
     let total = state.visible_total_size();
@@ -198,21 +206,23 @@ pub fn render_project_tree(f: &mut Frame, area: Rect, state: &AppState) {
     ]));
 
     if state.dry_run {
-        block = block.title(
+        block = block.title_bottom(
             Line::from(Span::styled(
                 " DRY RUN ",
                 Style::default()
                     .fg(theme::BRAND)
                     .add_modifier(Modifier::BOLD),
             ))
-            .alignment(Alignment::Right),
+            .alignment(Alignment::Left),
         );
     }
 
     if state.scanning {
         const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
         let frame = SPINNER[state.spinner_index % SPINNER.len()];
-        let max_len = area.width.saturating_sub(20) as usize;
+        let max_len = area
+            .width
+            .saturating_sub(if state.dry_run { 24 } else { 20 }) as usize;
         block = block.title_bottom(
             Line::from(vec![
                 Span::styled(format!(" {frame} "), Style::default().fg(theme::ACCENT)),
@@ -501,9 +511,10 @@ pub fn render_action_pane(f: &mut Frame, area: Rect, state: &AppState) {
         ]
     } else {
         let total_size = state.total_selected_size();
+        let selected_count = state.selected_count();
         let header = if state.dry_run {
             Line::from(Span::styled(
-                "DRY RUN — no files will be deleted",
+                "DRY RUN (no deletion)",
                 Style::default()
                     .fg(theme::BRAND)
                     .add_modifier(Modifier::BOLD),
@@ -529,7 +540,10 @@ pub fn render_action_pane(f: &mut Frame, area: Rect, state: &AppState) {
                 Style::default().fg(theme::OK).add_modifier(Modifier::BOLD),
             )),
             Line::from(""),
-            Line::from(dim(format!("{} projects selected", state.selected_count()))),
+            Line::from(dim(format!(
+                "{selected_count} {} selected",
+                project_noun(selected_count)
+            ))),
             Line::from(""),
             key("↑/↓", "navigate"),
             key("→", "open project"),
@@ -590,7 +604,7 @@ pub fn render_confirmation_modal(f: &mut Frame, state: &AppState) {
                 Line::from(vec![
                     dim("Would delete "),
                     Span::styled(
-                        format!("{selected_count} projects"),
+                        format!("{selected_count} {}", project_noun(selected_count)),
                         Style::default().fg(theme::BRIGHT),
                     ),
                     dim(" totaling "),
@@ -628,7 +642,7 @@ pub fn render_confirmation_modal(f: &mut Frame, state: &AppState) {
                 Line::from(vec![
                     dim("Delete "),
                     Span::styled(
-                        format!("{selected_count} projects"),
+                        format!("{selected_count} {}", project_noun(selected_count)),
                         Style::default().fg(theme::BRIGHT),
                     ),
                     dim(" totaling "),
@@ -695,6 +709,7 @@ fn centered_rect(percent_x: u16, percent_y: u16, r: Rect) -> Rect {
 mod tests {
     use super::*;
     use crate::scanner::{CleanableProject, RiskLevel};
+    use crate::tui::layout::AppLayout;
     use ratatui::{backend::TestBackend, Terminal};
     use std::path::PathBuf;
 
@@ -726,60 +741,64 @@ mod tests {
         out
     }
 
+    fn assert_no_danger_color(terminal: &Terminal<TestBackend>) {
+        let buf = terminal.backend().buffer();
+        for y in 0..buf.area.height {
+            for x in 0..buf.area.width {
+                assert_ne!(
+                    buf[(x, y)].fg,
+                    theme::DANGER,
+                    "unexpected DANGER color at ({x}, {y}) for {:?}:\n{}",
+                    buf[(x, y)].symbol(),
+                    buffer_text(terminal)
+                );
+            }
+        }
+    }
+
     #[test]
     fn dry_run_widgets_show_preview_copy_and_no_deletion_warnings() {
         let state = sample_state(true);
-        let mut terminal = Terminal::new(TestBackend::new(120, 40)).unwrap();
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
 
         terminal
             .draw(|f| {
-                let area = f.area();
-                render_project_tree(f, area, &state);
+                let layout = AppLayout::new(f.area());
+                render_project_tree(f, layout.project_tree, &state);
+                render_details_pane(f, layout.details_pane, &state);
+                render_action_pane(f, layout.action_pane, &state);
             })
             .unwrap();
-        let tree_text = buffer_text(&terminal);
-        assert!(tree_text.contains("DRY RUN"), "tree title:\n{tree_text}");
+        let layout_text = buffer_text(&terminal);
+        assert!(layout_text.contains("DRY RUN"), "layout:\n{layout_text}");
+        assert!(layout_text.contains("dry run"), "layout:\n{layout_text}");
+        assert!(
+            layout_text.contains("DRY RUN (no deletion)"),
+            "layout:\n{layout_text}"
+        );
+        assert!(
+            layout_text.contains("preview cleanup"),
+            "layout:\n{layout_text}"
+        );
+        assert!(
+            !layout_text.contains("(will be deleted)"),
+            "layout:\n{layout_text}"
+        );
+        assert_no_danger_color(&terminal);
 
-        terminal
-            .draw(|f| {
-                let area = f.area();
-                render_details_pane(f, area, &state);
-            })
-            .unwrap();
-        let details_text = buffer_text(&terminal);
-        assert!(
-            details_text.contains("dry run"),
-            "details pane:\n{details_text}"
-        );
-        assert!(
-            !details_text.contains("(will be deleted)"),
-            "details pane:\n{details_text}"
-        );
-
-        terminal
-            .draw(|f| {
-                let area = f.area();
-                render_action_pane(f, area, &state);
-            })
-            .unwrap();
-        let action_text = buffer_text(&terminal);
-        assert!(
-            action_text.contains("DRY RUN"),
-            "action pane:\n{action_text}"
-        );
-        assert!(
-            action_text.contains("preview cleanup"),
-            "action pane:\n{action_text}"
-        );
-
-        terminal
+        let mut modal_terminal = Terminal::new(TestBackend::new(80, 30)).unwrap();
+        modal_terminal
             .draw(|f| {
                 render_confirmation_modal(f, &state);
             })
             .unwrap();
-        let modal_text = buffer_text(&terminal);
+        let modal_text = buffer_text(&modal_terminal);
         assert!(
             modal_text.contains("Dry run preview"),
+            "modal:\n{modal_text}"
+        );
+        assert!(
+            modal_text.contains("Would delete 1 project"),
             "modal:\n{modal_text}"
         );
         assert!(
@@ -787,9 +806,14 @@ mod tests {
             "modal:\n{modal_text}"
         );
         assert!(
+            modal_text.contains("Press y to preview, n to cancel"),
+            "modal:\n{modal_text}"
+        );
+        assert!(
             !modal_text.contains("This cannot be undone."),
             "modal:\n{modal_text}"
         );
+        assert_no_danger_color(&modal_terminal);
     }
 
     #[test]
