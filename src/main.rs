@@ -1,4 +1,5 @@
 mod analyze;
+mod disk;
 mod format;
 mod scanner;
 mod theme;

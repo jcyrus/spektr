@@ -14,7 +14,7 @@ use crossterm::{
 };
 use events::{poll_event, AppEvent};
 use layout::AppLayout;
-use ratatui::{backend::CrosstermBackend, Terminal};
+use ratatui::{backend::CrosstermBackend, layout::Rect, Terminal};
 use std::{io, sync::mpsc::Receiver, time::Duration};
 
 use std::path::PathBuf;
@@ -28,6 +28,7 @@ pub fn run_tui(rx: Receiver<ScanEvent>, scan_path: PathBuf, dry_run: bool) -> Re
     let mut terminal = Terminal::new(backend)?;
 
     let mut state = AppState::new(scan_path, dry_run);
+    state.disk_usage = crate::disk::root_usage();
     let mut should_quit = false;
 
     // Main event loop
@@ -53,13 +54,24 @@ pub fn run_tui(rx: Receiver<ScanEvent>, scan_path: PathBuf, dry_run: bool) -> Re
         // drawing so the "Other" aggregation threshold matches what
         // render_drill_pane actually fits: 2 border rows + 3 header lines
         // (name, stats, separator) before the first data row.
-        let height = terminal.size()?.height;
-        state.set_drill_viewport(usize::from(height).saturating_sub(5).max(1));
+        let size = terminal.size()?;
+        let preview_layout = AppLayout::new(
+            Rect::new(0, 0, size.width, size.height),
+            state.disk_usage.is_some(),
+        );
+        state.set_drill_viewport(
+            usize::from(preview_layout.project_tree.height)
+                .saturating_sub(5)
+                .max(1),
+        );
 
         // Render UI
         terminal.draw(|f| {
-            let app_layout = AppLayout::new(f.area());
+            let app_layout = AppLayout::new(f.area(), state.disk_usage.is_some());
 
+            if app_layout.disk_bar.height > 0 {
+                widgets::render_disk_bar(f, app_layout.disk_bar, &state);
+            }
             if state.drill_active() {
                 widgets::render_drill_pane(f, app_layout.project_tree, &state);
             } else {
