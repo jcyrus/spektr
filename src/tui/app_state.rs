@@ -111,6 +111,9 @@ pub struct AppState {
     /// User confirmed deletion (set when 'y' is pressed)
     pub deletion_confirmed: bool,
 
+    /// Preview cleanup without deleting any files
+    pub dry_run: bool,
+
     /// Scan is still running
     pub scanning: bool,
 
@@ -125,7 +128,7 @@ pub struct AppState {
 }
 
 impl AppState {
-    pub fn new(scan_path: PathBuf) -> Self {
+    pub fn new(scan_path: PathBuf, dry_run: bool) -> Self {
         Self {
             scan_path,
             all_projects: Vec::new(),
@@ -138,6 +141,7 @@ impl AppState {
             tree_roots: Vec::new(),
             show_confirmation: false,
             deletion_confirmed: false,
+            dry_run,
             scanning: true,
             scanning_path: String::new(),
             spinner_index: 0,

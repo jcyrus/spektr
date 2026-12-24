@@ -29,7 +29,7 @@ Built in **Rust** 🦀, it is multi-threaded, memory-safe, and designed to handl
 - **Blazing Fast Scans:** Powered by `jwalk` for parallel directory traversal. Scans gigabytes in milliseconds.
 - **Mission Control TUI:** A beautiful 3-pane interface built with `ratatui`.
 - **Smart Detection:** Context-aware scanning (only deletes `node_modules` if `package.json` exists).
-- **Safety First:** "Dry Run" by default. Confirmation modals prevent accidental nukes.
+- **Safety First:** Confirmation modals prevent accidental nukes, and `--dry-run` lets you preview cleanup without deleting any files.
 
 > [!CAUTION] > **Use responsibly.** Running this tool on your root directory (`/` or `C:\`) is NOT recommended. While SPEKTR detects projects safely, accidental deletion of critical system files is always a risk with any cleaning tool. Stick to your development workspaces (e.g., `~/code`, `~/projects`).
 
@@ -97,6 +97,15 @@ Scan a specific workspace:
 ```bash
 spektr ~/code/work
 
+```
+
+### Dry-Run Mode
+
+Preview cleanup in the interactive TUI without deleting any files:
+
+```bash
+spektr --dry-run
+spektr --dry-run ~/code/work
 ```
 
 ### Scan-Only Mode (Headless)
