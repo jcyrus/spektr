@@ -82,6 +82,51 @@ pub fn bar_spans(share: f64, width: usize) -> (Span<'static>, Span<'static>) {
     )
 }
 
+/// Colour for a disk-usage progress bar, chosen by percentage used.
+/// Uses `HUGE` rather than `DANGER` so delete confirmations stay visually
+/// distinct.
+pub fn disk_usage_color(used_pct: f64) -> Color {
+    if used_pct >= 90.0 {
+        HUGE
+    } else if used_pct >= 75.0 {
+        BRAND
+    } else {
+        OK
+    }
+}
+
+/// Three spans making up a root device storage bar: non-selected used bytes,
+/// selected reclaimable bytes (highlighted in `OK`), and free space.
+pub fn disk_bar_spans(used_pct: f64, reclaimable_pct: f64, width: usize) -> Vec<Span<'static>> {
+    if width == 0 {
+        return Vec::new();
+    }
+    let mut used_cells =
+        ((used_pct.clamp(0.0, 100.0) / 100.0 * width as f64).round() as usize).min(width);
+    if used_pct > 0.0 && used_cells == 0 {
+        used_cells = 1;
+    }
+
+    let mut reclaim_cells = ((reclaimable_pct.clamp(0.0, 100.0) / 100.0 * width as f64).round()
+        as usize)
+        .min(used_cells);
+    if reclaimable_pct > 0.0 && reclaim_cells == 0 && used_cells > 0 {
+        reclaim_cells = 1;
+    }
+
+    let remaining_used = used_cells.saturating_sub(reclaim_cells);
+    let free = width.saturating_sub(used_cells);
+
+    vec![
+        Span::styled(
+            "\u{2588}".repeat(remaining_used),
+            Style::default().fg(disk_usage_color(used_pct)),
+        ),
+        Span::styled("\u{2593}".repeat(reclaim_cells), Style::default().fg(OK)),
+        Span::styled("\u{2591}".repeat(free), Style::default().fg(CHROME)),
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -91,5 +136,28 @@ mod tests {
         assert_eq!(bar_cells(0.0, 28), 1, "zero still shows one block");
         assert_eq!(bar_cells(100.0, 28), 28);
         assert!(bar_cells(150.0, 28) <= 28, "cannot exceed the bar width");
+    }
+
+    #[test]
+    fn disk_bar_fills_exact_width_and_avoids_danger() {
+        for (used, reclaim) in [(0.0, 0.0), (50.0, 0.0), (91.5, 10.0), (100.0, 20.0)] {
+            let spans = disk_bar_spans(used, reclaim, 20);
+            let total_chars: usize = spans.iter().map(|s| s.content.chars().count()).sum();
+            assert_eq!(
+                total_chars, 20,
+                "disk bar width mismatch for ({used}, {reclaim})"
+            );
+            for span in spans {
+                assert_ne!(
+                    span.style.fg,
+                    Some(DANGER),
+                    "disk bar must never use DANGER"
+                );
+            }
+        }
+        assert_eq!(disk_usage_color(40.0), OK);
+        assert_eq!(disk_usage_color(80.0), BRAND);
+        assert_eq!(disk_usage_color(99.9), HUGE);
+        assert_ne!(disk_usage_color(99.9), DANGER);
     }
 }

@@ -1,4 +1,5 @@
 use crate::analyze::{scan_targets, Browser, DirSizes, Progress};
+use crate::disk::DiskUsage;
 use crate::scanner::CleanableProject;
 use std::collections::HashSet;
 use std::sync::atomic::Ordering;
@@ -125,6 +126,9 @@ pub struct AppState {
 
     /// Active drill-down, if the user has opened a project.
     pub drill: Option<Drill>,
+
+    /// Root device storage usage (free/used/total), if available.
+    pub disk_usage: Option<DiskUsage>,
 }
 
 impl AppState {
@@ -146,6 +150,7 @@ impl AppState {
             scanning_path: String::new(),
             spinner_index: 0,
             drill: None,
+            disk_usage: None,
         }
     }
 

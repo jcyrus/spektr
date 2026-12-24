@@ -1,5 +1,5 @@
 use crate::analyze::Row;
-use crate::format::{format_size, pad_to_width, truncate};
+use crate::format::{display_width, format_size, pad_to_width, truncate};
 use crate::theme;
 use crate::tui::app_state::{AppState, Drill, SortMode, ViewMode};
 use ratatui::{
@@ -44,6 +44,83 @@ fn project_noun(count: usize) -> &'static str {
     } else {
         "projects"
     }
+}
+
+/// Top full-width bar showing remaining capacity on the root device, with the
+/// currently selected reclaimable slice highlighted in `theme::OK`.
+pub fn render_disk_bar(f: &mut Frame, area: Rect, state: &AppState) {
+    let Some(usage) = &state.disk_usage else {
+        return;
+    };
+    if area.height < 3 {
+        return;
+    }
+
+    let title = format!("Device Storage ({})", usage.mount);
+    let block = panel(&title);
+    let inner = block.inner(area);
+    let inner_width = inner.width as usize;
+
+    let used_pct = usage.used_percent();
+    let selected_size = state.total_selected_size();
+    let reclaimable_pct = usage.reclaimable_percent(selected_size);
+    let avail_color = if used_pct >= 90.0 {
+        theme::HUGE
+    } else {
+        theme::OK
+    };
+
+    let mut base_spans = vec![
+        Span::styled(
+            format!(" {used_pct:>5.1}%"),
+            Style::default()
+                .fg(theme::disk_usage_color(used_pct))
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(" │ ", Style::default().fg(theme::CHROME)),
+        Span::styled(
+            format!("{} free", format_size(usage.available)),
+            Style::default()
+                .fg(avail_color)
+                .add_modifier(Modifier::BOLD),
+        ),
+    ];
+    if selected_size > 0 {
+        base_spans.push(Span::styled(
+            format!(" (+{})", format_size(selected_size)),
+            Style::default().fg(theme::OK),
+        ));
+    }
+
+    let spans_width =
+        |spans: &[Span<'_>]| -> usize { spans.iter().map(|s| display_width(&s.content)).sum() };
+
+    let mut full_spans = base_spans.clone();
+    full_spans.push(dim(format!(
+        " · {} used · {} total",
+        format_size(usage.used),
+        format_size(usage.total)
+    )));
+    let mut compact_spans = base_spans.clone();
+    compact_spans.push(dim(format!(" / {}", format_size(usage.total))));
+
+    let full_width = spans_width(&full_spans);
+    let compact_width = spans_width(&compact_spans);
+    let base_width = spans_width(&base_spans);
+
+    let (stats_spans, stats_width) = if inner_width >= full_width + 8 {
+        (full_spans, full_width)
+    } else if inner_width >= compact_width + 8 {
+        (compact_spans, compact_width)
+    } else {
+        (base_spans, base_width)
+    };
+
+    let bar_width = inner_width.saturating_sub(stats_width).min(36);
+    let mut line_spans = theme::disk_bar_spans(used_pct, reclaimable_pct, bar_width);
+    line_spans.extend(stats_spans);
+
+    f.render_widget(Paragraph::new(Line::from(line_spans)).block(block), area);
 }
 
 pub fn render_project_tree(f: &mut Frame, area: Rect, state: &AppState) {
@@ -758,20 +835,40 @@ mod tests {
         }
     }
 
+    fn sample_disk_usage() -> crate::disk::DiskUsage {
+        crate::disk::DiskUsage {
+            mount: "/".to_string(),
+            total: 494_384_795_648,
+            used: 452_195_995_648,
+            available: 42_188_800_000,
+        }
+    }
+
     #[test]
     fn dry_run_widgets_show_preview_copy_and_no_deletion_warnings() {
-        let state = sample_state(true);
+        let mut state = sample_state(true);
+        state.disk_usage = Some(sample_disk_usage());
         let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
 
         terminal
             .draw(|f| {
-                let layout = AppLayout::new(f.area());
+                let layout = AppLayout::new(f.area(), true);
+                render_disk_bar(f, layout.disk_bar, &state);
                 render_project_tree(f, layout.project_tree, &state);
                 render_details_pane(f, layout.details_pane, &state);
                 render_action_pane(f, layout.action_pane, &state);
             })
             .unwrap();
         let layout_text = buffer_text(&terminal);
+        assert!(
+            layout_text.contains("Device Storage (/)"),
+            "layout:\n{layout_text}"
+        );
+        assert!(layout_text.contains("91.5%"), "layout:\n{layout_text}");
+        assert!(
+            layout_text.contains("42.19 GB free"),
+            "layout:\n{layout_text}"
+        );
         assert!(layout_text.contains("DRY RUN"), "layout:\n{layout_text}");
         assert!(layout_text.contains("dry run"), "layout:\n{layout_text}");
         assert!(
@@ -816,6 +913,37 @@ mod tests {
             "modal:\n{modal_text}"
         );
         assert_no_danger_color(&modal_terminal);
+    }
+
+    #[test]
+    fn disk_bar_shows_usage_and_reclaimable_delta_on_80x24() {
+        let mut state = sample_state(false);
+        state.toggle_selection(); // back to 0 selected
+        state.disk_usage = Some(sample_disk_usage());
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+
+        terminal
+            .draw(|f| {
+                let layout = AppLayout::new(f.area(), true);
+                render_disk_bar(f, layout.disk_bar, &state);
+            })
+            .unwrap();
+        let unselected = buffer_text(&terminal);
+        assert!(unselected.contains("used"), "unselected:\n{unselected}");
+        assert!(unselected.contains("total"), "unselected:\n{unselected}");
+        assert!(!unselected.contains("(+"), "unselected:\n{unselected}");
+        assert_no_danger_color(&terminal);
+
+        state.toggle_selection(); // 2.0 MB selected
+        terminal
+            .draw(|f| {
+                let layout = AppLayout::new(f.area(), true);
+                render_disk_bar(f, layout.disk_bar, &state);
+            })
+            .unwrap();
+        let selected = buffer_text(&terminal);
+        assert!(selected.contains("(+2.0 MB)"), "selected:\n{selected}");
+        assert_no_danger_color(&terminal);
     }
 
     #[test]

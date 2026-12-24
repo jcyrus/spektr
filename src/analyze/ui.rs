@@ -1,7 +1,8 @@
 //! Terminal UI for the storage explorer.
 
 use super::{scan, Browser, Progress, Row};
-use crate::format::{format_size, pad_to_width, truncate};
+use crate::disk::DiskUsage;
+use crate::format::{display_width, format_size, pad_to_width, truncate};
 use crate::theme;
 use anyhow::{Context, Result};
 use crossterm::{
@@ -75,13 +76,15 @@ fn browse<B: ratatui::backend::Backend>(terminal: &mut Terminal<B>, root: PathBu
         .join()
         .map_err(|_| anyhow::anyhow!("Scanner thread panicked"))?;
 
+    let disk_usage = crate::disk::root_usage();
     let mut browser = Browser::new(root, sizes);
     loop {
         // The viewport decides how many rows fit before the tail is collapsed.
         let height = terminal.size()?.height;
-        browser.visible_limit = usize::from(height).saturating_sub(6).max(1);
+        let chrome_rows = if disk_usage.is_some() { 7 } else { 6 };
+        browser.visible_limit = usize::from(height).saturating_sub(chrome_rows).max(1);
 
-        terminal.draw(|f| render_browser(f, &browser))?;
+        terminal.draw(|f| render_browser(f, &browser, disk_usage.as_ref()))?;
 
         let Some(key) = poll_key(Duration::from_millis(120))? else {
             continue;
@@ -186,20 +189,35 @@ fn render_scanning(f: &mut Frame, root: &Path, progress: &Progress, tick: usize)
     f.render_widget(Paragraph::new(keys_line(&[("q", "cancel")])), rows[4]);
 }
 
-fn render_browser(f: &mut Frame, browser: &Browser) {
+fn render_browser(f: &mut Frame, browser: &Browser, disk_usage: Option<&DiskUsage>) {
     let inner = frame(f, "analyze");
+    let has_disk = disk_usage.is_some();
+    let mut constraints = vec![Constraint::Length(1)];
+    if has_disk {
+        constraints.push(Constraint::Length(1));
+    }
+    constraints.extend([
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Min(0),
+        Constraint::Length(1),
+    ]);
     let chunks = Layout::default()
         .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length(1),
-            Constraint::Length(1),
-            Constraint::Length(1),
-            Constraint::Min(0),
-            Constraint::Length(1),
-        ])
+        .constraints(constraints)
         .split(inner);
 
-    f.render_widget(Paragraph::new(brand_line(&browser.cwd)), chunks[0]);
+    let mut idx = 0;
+    f.render_widget(Paragraph::new(brand_line(&browser.cwd)), chunks[idx]);
+    idx += 1;
+
+    if let Some(usage) = disk_usage {
+        f.render_widget(
+            Paragraph::new(disk_line(usage, inner.width as usize)),
+            chunks[idx],
+        );
+        idx += 1;
+    }
 
     let total = browser.total();
     let mut summary = vec![
@@ -215,24 +233,78 @@ fn render_browser(f: &mut Frame, browser: &Browser) {
             Style::default().fg(theme::CHROME),
         ));
     }
-    f.render_widget(Paragraph::new(Line::from(summary)), chunks[1]);
+    f.render_widget(Paragraph::new(Line::from(summary)), chunks[idx]);
+    idx += 1;
 
     f.render_widget(
         Paragraph::new(Line::from(Span::styled(
             "─".repeat(inner.width as usize),
             Style::default().fg(theme::CHROME),
         ))),
-        chunks[2],
+        chunks[idx],
     );
+    idx += 1;
 
-    render_rows(f, chunks[3], browser, total);
+    render_rows(f, chunks[idx], browser, total);
+    idx += 1;
 
     let mut keys = vec![("↑↓", "navigate"), ("→", "open"), ("←", "back")];
     if matches!(browser.rows().get(browser.cursor), Some(Row::Other { .. })) {
         keys[1] = ("→", "expand");
     }
     keys.push(("q", "quit"));
-    f.render_widget(Paragraph::new(keys_line(&keys)), chunks[4]);
+    f.render_widget(Paragraph::new(keys_line(&keys)), chunks[idx]);
+}
+
+fn disk_line(usage: &DiskUsage, width: usize) -> Line<'static> {
+    let used_pct = usage.used_percent();
+    let avail_color = if used_pct >= 90.0 {
+        theme::HUGE
+    } else {
+        theme::OK
+    };
+    let prefix = vec![Span::styled(
+        format!("Disk ({})  ", usage.mount),
+        Style::default().fg(theme::DIM),
+    )];
+    let base_stats = vec![
+        Span::styled(
+            format!(" {used_pct:>5.1}%"),
+            Style::default()
+                .fg(theme::disk_usage_color(used_pct))
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(" │ ", Style::default().fg(theme::CHROME)),
+        Span::styled(
+            format!("{} free", format_size(usage.available)),
+            Style::default()
+                .fg(avail_color)
+                .add_modifier(Modifier::BOLD),
+        ),
+    ];
+    let mut full_stats = base_stats.clone();
+    full_stats.push(Span::styled(
+        format!(" · {} total", format_size(usage.total)),
+        Style::default().fg(theme::DIM),
+    ));
+
+    let spans_width =
+        |spans: &[Span<'_>]| -> usize { spans.iter().map(|s| display_width(&s.content)).sum() };
+    let prefix_width = spans_width(&prefix);
+    let full_width = spans_width(&full_stats);
+    let base_width = spans_width(&base_stats);
+
+    let (stats, stats_width) = if width >= prefix_width + full_width + 8 {
+        (full_stats, full_width)
+    } else {
+        (base_stats, base_width)
+    };
+    let bar_width = width.saturating_sub(prefix_width + stats_width).min(28);
+
+    let mut spans = prefix;
+    spans.extend(theme::disk_bar_spans(used_pct, 0.0, bar_width));
+    spans.extend(stats);
+    Line::from(spans)
 }
 
 fn render_rows(f: &mut Frame, area: Rect, browser: &Browser, total: u64) {

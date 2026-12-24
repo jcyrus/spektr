@@ -27,7 +27,7 @@ Built in **Rust** 🦀, it is multi-threaded, memory-safe, and designed to handl
 ## 🚀 Features
 
 - **Blazing Fast Scans:** Powered by `jwalk` for parallel directory traversal. Scans gigabytes in milliseconds.
-- **Mission Control TUI:** A beautiful 3-pane interface built with `ratatui`.
+- **Mission Control TUI:** A clean interface built with `ratatui`, topped with a live root-device storage bar showing used, free, and selected reclaimable space.
 - **Smart Detection:** Context-aware scanning (only deletes `node_modules` if `package.json` exists).
 - **Safety First:** Confirmation modals prevent accidental nukes, and `--dry-run` lets you preview cleanup without deleting any files.
 
