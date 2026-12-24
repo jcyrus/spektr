@@ -1,7 +1,8 @@
 use crate::analyze::{scan_targets, Browser, DirSizes, Progress};
 use crate::disk::DiskUsage;
 use crate::scanner::CleanableProject;
-use std::collections::HashSet;
+use crate::tui::cleanup::{CleanupSession, CleanupSummary, TargetOutcome};
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::thread::JoinHandle;
@@ -109,11 +110,14 @@ pub struct AppState {
     /// Show confirmation modal
     pub show_confirmation: bool,
 
-    /// User confirmed deletion (set when 'y' is pressed)
-    pub deletion_confirmed: bool,
-
     /// Preview cleanup without deleting any files
     pub dry_run: bool,
+
+    /// Active in-TUI cleanup (or dry-run preview) session
+    pub cleanup: Option<CleanupSession>,
+
+    /// Summary of the most recently completed cleanup session
+    pub last_cleanup_summary: Option<CleanupSummary>,
 
     /// Scan is still running
     pub scanning: bool,
@@ -144,8 +148,9 @@ impl AppState {
             view_mode: ViewMode::List,
             tree_roots: Vec::new(),
             show_confirmation: false,
-            deletion_confirmed: false,
             dry_run,
+            cleanup: None,
+            last_cleanup_summary: None,
             scanning: true,
             scanning_path: String::new(),
             spinner_index: 0,
@@ -288,8 +293,78 @@ impl AppState {
         }
     }
 
-    pub fn confirm_deletion(&mut self) {
-        self.deletion_confirmed = true;
+    pub fn cleanup_active(&self) -> bool {
+        self.cleanup.is_some()
+    }
+
+    pub fn start_cleanup(&mut self) {
+        let selected = self.get_selected_projects();
+        self.show_confirmation = false;
+        self.cleanup = Some(CleanupSession::start(
+            &selected,
+            &self.scan_path,
+            self.dry_run,
+        ));
+    }
+
+    /// Advances an active cleanup session, refreshing root disk usage as real
+    /// deletions finish and reconciling removed targets into `all_projects`
+    /// once complete.
+    pub fn poll_cleanup(&mut self) {
+        let (progressed, finished_real, dry_run, summary, removed_bytes) = {
+            let Some(session) = &mut self.cleanup else {
+                return;
+            };
+            let progressed = session.poll();
+            let finished_now = session.done && !session.applied_to_state;
+            if finished_now {
+                session.applied_to_state = true;
+                let summary = session.summary();
+                let removed: HashMap<PathBuf, u64> = if !session.dry_run {
+                    session
+                        .entries
+                        .iter()
+                        .filter(|e| matches!(e.outcome, TargetOutcome::Removed))
+                        .map(|e| (e.target_path.clone(), e.bytes))
+                        .collect()
+                } else {
+                    HashMap::new()
+                };
+                (progressed, true, session.dry_run, Some(summary), removed)
+            } else {
+                (progressed, false, session.dry_run, None, HashMap::new())
+            }
+        };
+
+        if progressed && !dry_run {
+            self.disk_usage = crate::disk::root_usage();
+        }
+
+        if finished_real {
+            self.last_cleanup_summary = summary;
+            if !dry_run && !removed_bytes.is_empty() {
+                for project in &mut self.all_projects {
+                    let mut freed = 0u64;
+                    project.targets.retain(|target| {
+                        if let Some(&bytes) = removed_bytes.get(target) {
+                            freed = freed.saturating_add(bytes);
+                            false
+                        } else {
+                            true
+                        }
+                    });
+                    project.total_size = project.total_size.saturating_sub(freed);
+                }
+                self.all_projects.retain(|p| !p.targets.is_empty());
+                self.selected_projects.clear();
+                self.refresh_visible();
+                self.disk_usage = crate::disk::root_usage();
+            }
+        }
+    }
+
+    pub fn exit_cleanup(&mut self) {
+        self.cleanup = None;
     }
 
     pub fn move_up(&mut self) {

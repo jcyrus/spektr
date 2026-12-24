@@ -153,130 +153,106 @@ fn run_tui_mode(scan_path: &std::path::Path, dry_run: bool) -> Result<()> {
         let _ = scanner.scan(&scan_path_clone, tx);
     });
 
-    // Run TUI (blocks until user quits)
+    // Run TUI (blocks until user quits; cleanup runs inside the TUI)
     let final_state = tui::run_tui(rx, scan_path.to_path_buf(), dry_run)?;
-
-    // Handle cleanup (or dry-run preview) if user confirmed
-    if final_state.deletion_confirmed {
-        let selected = final_state.get_selected_projects();
-        execute_cleanup(&selected, dry_run, &mut std::io::stdout())?;
-    } else {
-        println!("\n👋 Exited without making changes.");
-    }
+    format_exit_summary(
+        final_state.last_cleanup_summary.as_ref(),
+        &mut std::io::stdout(),
+    )?;
 
     Ok(())
 }
 
-fn project_noun(count: usize) -> &'static str {
+fn target_noun(count: usize) -> &'static str {
     if count == 1 {
-        "project"
+        "target"
     } else {
-        "projects"
+        "targets"
     }
 }
 
-fn execute_cleanup(
-    selected: &[scanner::CleanableProject],
-    dry_run: bool,
+fn format_exit_summary(
+    summary: Option<&tui::CleanupSummary>,
     out: &mut impl std::io::Write,
 ) -> Result<()> {
-    let noun = project_noun(selected.len());
-    if dry_run {
-        let total_size: u64 = selected.iter().map(|p| p.total_size).sum();
+    let Some(summary) = summary else {
+        writeln!(out, "\n👋 Exited without making changes.")?;
+        return Ok(());
+    };
+
+    let noun = target_noun(summary.removed_count);
+    let size = format_size(summary.reclaimed_bytes);
+    if summary.dry_run {
         writeln!(
             out,
-            "\n🔍 Dry run — would delete {} {} ({}):",
-            selected.len(),
-            noun,
-            format_size(total_size)
+            "\n✅ Dry run complete — would remove {} {noun} ({size}); no files were deleted.",
+            summary.removed_count
         )?;
-        for project in selected {
-            writeln!(
-                out,
-                "   Would delete: {} ({})",
-                project.root_path.display(),
-                format_size(project.total_size)
-            )?;
-            for target in &project.targets {
-                if target.exists() {
-                    writeln!(out, "      - {}", target.display())?;
-                }
-            }
-        }
-        writeln!(out, "✅ Dry run complete — no files were deleted.")?;
         return Ok(());
     }
 
-    writeln!(out, "\n🗑️  Deleting {} {}...", selected.len(), noun)?;
-
-    for project in selected {
-        writeln!(out, "   Deleting: {}", project.root_path.display())?;
-        for target in &project.targets {
-            if target.exists() {
-                std::fs::remove_dir_all(target)?;
-            }
-        }
+    let mut line = format!(
+        "\n✅ Cleanup complete — removed {} {noun} ({size})",
+        summary.removed_count
+    );
+    if summary.failed_count > 0 {
+        line.push_str(&format!(", {} failed", summary.failed_count));
     }
-
-    writeln!(out, "✅ Cleanup complete!")?;
+    if summary.cancelled {
+        line.push_str(" (stopped early)");
+    }
+    line.push('.');
+    writeln!(out, "{line}")?;
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use scanner::{CleanableProject, RiskLevel};
-    use std::fs;
-
-    fn make_node_project(root: &std::path::Path) -> (CleanableProject, PathBuf, PathBuf) {
-        let project_root = root.join("app");
-        let target = project_root.join("node_modules");
-        let manifest = project_root.join("package.json");
-        fs::create_dir_all(&target).unwrap();
-        fs::write(&manifest, "{}").unwrap();
-        fs::write(target.join("blob.bin"), vec![b'x'; 2048]).unwrap();
-
-        let project = CleanableProject {
-            root_path: project_root,
-            strategy_name: "Node.js".to_string(),
-            targets: vec![target.clone()],
-            total_size: 2048,
-            risk_level: RiskLevel::Low,
-        };
-        (project, target, manifest)
-    }
 
     #[test]
-    fn dry_run_does_not_delete_targets() {
-        let tmp = tempfile::tempdir().unwrap();
-        let (project, target, _manifest) = make_node_project(tmp.path());
-        let blob = target.join("blob.bin");
+    fn exit_summary_prints_calm_one_line_messages() {
         let mut out = Vec::new();
+        format_exit_summary(None, &mut out).unwrap();
+        assert!(String::from_utf8(out)
+            .unwrap()
+            .contains("Exited without making changes."));
 
-        execute_cleanup(&[project], true, &mut out).unwrap();
-
-        assert!(target.exists(), "dry run must keep target directory");
-        assert!(blob.exists(), "dry run must keep files inside target");
-        let text = String::from_utf8(out).unwrap();
-        assert!(text.contains("Dry run"), "output:\n{text}");
-        assert!(text.contains("1 project ("), "output:\n{text}");
-        assert!(text.contains("no files were deleted"), "output:\n{text}");
+        let mut out = Vec::new();
+        format_exit_summary(
+            Some(&tui::CleanupSummary {
+                dry_run: true,
+                removed_count: 1,
+                failed_count: 0,
+                reclaimed_bytes: 2_000_000,
+                cancelled: false,
+            }),
+            &mut out,
+        )
+        .unwrap();
+        let dry = String::from_utf8(out).unwrap();
         assert!(
-            text.contains(&target.display().to_string()),
-            "output:\n{text}"
+            dry.contains("would remove 1 target (2.0 MB)"),
+            "dry:\n{dry}"
         );
-    }
+        assert!(dry.contains("no files were deleted"), "dry:\n{dry}");
 
-    #[test]
-    fn cleanup_deletes_targets_when_not_dry_run() {
-        let tmp = tempfile::tempdir().unwrap();
-        let (project, target, manifest) = make_node_project(tmp.path());
         let mut out = Vec::new();
-
-        execute_cleanup(&[project], false, &mut out).unwrap();
-
-        assert!(!target.exists(), "cleanup should delete target directory");
-        assert!(manifest.exists(), "cleanup should keep project manifest");
+        format_exit_summary(
+            Some(&tui::CleanupSummary {
+                dry_run: false,
+                removed_count: 3,
+                failed_count: 1,
+                reclaimed_bytes: 5_000_000,
+                cancelled: true,
+            }),
+            &mut out,
+        )
+        .unwrap();
+        let real = String::from_utf8(out).unwrap();
+        assert!(real.contains("removed 3 targets (5.0 MB)"), "real:\n{real}");
+        assert!(real.contains("1 failed"), "real:\n{real}");
+        assert!(real.contains("stopped early"), "real:\n{real}");
     }
 
     #[test]

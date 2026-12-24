@@ -1,4 +1,5 @@
 mod app_state;
+mod cleanup;
 mod events;
 mod layout;
 mod tree;
@@ -8,6 +9,7 @@ use crate::scanner::ScanEvent;
 use anyhow::Result;
 pub use app_state::AppState;
 use app_state::Drill;
+pub use cleanup::CleanupSummary;
 use crossterm::{
     execute,
     terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
@@ -49,6 +51,7 @@ pub fn run_tui(rx: Receiver<ScanEvent>, scan_path: PathBuf, dry_run: bool) -> Re
         }
 
         state.poll_drill();
+        state.poll_cleanup();
 
         // The drill pane owns the left column; size its viewport before
         // drawing so the "Other" aggregation threshold matches what
@@ -64,6 +67,14 @@ pub fn run_tui(rx: Receiver<ScanEvent>, scan_path: PathBuf, dry_run: bool) -> Re
                 .saturating_sub(5)
                 .max(1),
         );
+        let cleanup_log_rows = usize::from(preview_layout.body.height)
+            .saturating_sub(7)
+            .max(1);
+        if let Some(session) = &mut state.cleanup {
+            if !session.done {
+                session.snap_to_bottom(cleanup_log_rows);
+            }
+        }
 
         // Render UI
         terminal.draw(|f| {
@@ -72,16 +83,20 @@ pub fn run_tui(rx: Receiver<ScanEvent>, scan_path: PathBuf, dry_run: bool) -> Re
             if app_layout.disk_bar.height > 0 {
                 widgets::render_disk_bar(f, app_layout.disk_bar, &state);
             }
-            if state.drill_active() {
-                widgets::render_drill_pane(f, app_layout.project_tree, &state);
+            if state.cleanup_active() {
+                widgets::render_cleanup_pane(f, app_layout.body, &state);
             } else {
-                widgets::render_project_tree(f, app_layout.project_tree, &state);
-            }
-            widgets::render_details_pane(f, app_layout.details_pane, &state);
-            widgets::render_action_pane(f, app_layout.action_pane, &state);
+                if state.drill_active() {
+                    widgets::render_drill_pane(f, app_layout.project_tree, &state);
+                } else {
+                    widgets::render_project_tree(f, app_layout.project_tree, &state);
+                }
+                widgets::render_details_pane(f, app_layout.details_pane, &state);
+                widgets::render_action_pane(f, app_layout.action_pane, &state);
 
-            if state.show_confirmation {
-                widgets::render_confirmation_modal(f, &state);
+                if state.show_confirmation {
+                    widgets::render_confirmation_modal(f, &state);
+                }
             }
         })?;
 
@@ -94,10 +109,9 @@ pub fn run_tui(rx: Receiver<ScanEvent>, scan_path: PathBuf, dry_run: bool) -> Re
                 // In confirmation modal
                 match app_event {
                     AppEvent::ConfirmAction => {
-                        // User pressed 'y' or Enter - confirm cleanup (or dry-run preview)
+                        // User pressed 'y' or Enter - start cleanup (or dry-run preview) in TUI
                         if state.selected_count() > 0 {
-                            state.confirm_deletion();
-                            should_quit = true;
+                            state.start_cleanup();
                         } else {
                             state.show_confirmation = false;
                         }
@@ -106,6 +120,37 @@ pub fn run_tui(rx: Receiver<ScanEvent>, scan_path: PathBuf, dry_run: bool) -> Re
                         state.show_confirmation = false;
                     }
                     _ => {}
+                }
+            } else if state.cleanup_active() {
+                let done = state.cleanup.as_ref().is_some_and(|s| s.done);
+                if !done {
+                    match app_event {
+                        AppEvent::Quit | AppEvent::CloseModal => {
+                            if let Some(session) = &mut state.cleanup {
+                                session.request_cancel();
+                            }
+                        }
+                        _ => {}
+                    }
+                } else {
+                    match app_event {
+                        AppEvent::MoveUp => {
+                            if let Some(session) = &mut state.cleanup {
+                                session.scroll_up();
+                            }
+                        }
+                        AppEvent::MoveDown => {
+                            if let Some(session) = &mut state.cleanup {
+                                session.scroll_down(cleanup_log_rows);
+                            }
+                        }
+                        AppEvent::ConfirmAction => state.exit_cleanup(),
+                        AppEvent::Quit => {
+                            state.exit_cleanup();
+                            should_quit = true;
+                        }
+                        _ => {}
+                    }
                 }
             } else if state.drill_active() {
                 // Inside a project. Quit backs out to the list rather than
