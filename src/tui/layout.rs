@@ -2,6 +2,7 @@ use ratatui::layout::{Constraint, Direction, Layout, Rect};
 
 pub struct AppLayout {
     pub disk_bar: Rect,
+    pub body: Rect,
     pub project_tree: Rect,
     pub details_pane: Rect,
     pub action_pane: Rect,
@@ -40,6 +41,7 @@ impl AppLayout {
 
         Self {
             disk_bar: vertical[0],
+            body: vertical[1],
             project_tree: main_chunks[0],
             details_pane: right_chunks[0],
             action_pane: right_chunks[1],

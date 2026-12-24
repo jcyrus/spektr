@@ -2,8 +2,9 @@ use crate::analyze::Row;
 use crate::format::{display_width, format_size, pad_to_width, truncate};
 use crate::theme;
 use crate::tui::app_state::{AppState, Drill, SortMode, ViewMode};
+use crate::tui::cleanup::TargetOutcome;
 use ratatui::{
-    layout::{Alignment, Constraint, Rect},
+    layout::{Alignment, Constraint, Direction, Layout, Rect},
     style::{Modifier, Style},
     text::{Line, Span},
     widgets::{Block, BorderType, Borders, Clear, List, ListItem, ListState, Paragraph, Wrap},
@@ -717,17 +718,18 @@ pub fn render_confirmation_modal(f: &mut Frame, state: &AppState) {
                 )),
                 Line::from(""),
                 Line::from(vec![
-                    dim("Delete "),
+                    dim("Clean artifacts in "),
                     Span::styled(
                         format!("{selected_count} {}", project_noun(selected_count)),
                         Style::default().fg(theme::BRIGHT),
                     ),
-                    dim(" totaling "),
+                    dim(" ("),
                     Span::styled(format_size(total_size), Style::default().fg(theme::OK)),
+                    dim(")"),
                 ]),
                 Line::from(""),
                 Line::from(Span::styled(
-                    "This cannot be undone.",
+                    "Source files are kept. This cannot be undone.",
                     Style::default()
                         .fg(theme::DANGER)
                         .add_modifier(Modifier::BOLD),
@@ -759,6 +761,274 @@ pub fn render_confirmation_modal(f: &mut Frame, state: &AppState) {
             .block(block)
             .alignment(Alignment::Center),
         area,
+    );
+}
+
+/// Full-screen cleanup progress and completion view (also used for dry-run
+/// previews). Never uses `theme::DANGER` so only the confirmation modal holds
+/// that color.
+pub fn render_cleanup_pane(f: &mut Frame, area: Rect, state: &AppState) {
+    let Some(session) = &state.cleanup else {
+        return;
+    };
+
+    let title = if session.dry_run {
+        "Dry Run Preview"
+    } else if !session.done {
+        "Cleaning Build Artifacts"
+    } else if session.cancelled {
+        "Cleanup Stopped"
+    } else if session.failed_count > 0 {
+        "Cleanup Complete (with errors)"
+    } else {
+        "Cleanup Complete"
+    };
+
+    let block = panel(title);
+    let inner = block.inner(area);
+    f.render_widget(block, area);
+
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Length(1),
+            Constraint::Length(1),
+            Constraint::Length(1),
+            Constraint::Length(1),
+            Constraint::Min(0),
+            Constraint::Length(1),
+        ])
+        .split(inner);
+
+    let subtitle = if session.dry_run {
+        if session.done {
+            Line::from(Span::styled(
+                "Dry run complete — no files were deleted.",
+                Style::default().fg(theme::OK).add_modifier(Modifier::BOLD),
+            ))
+        } else {
+            Line::from(Span::styled(
+                "Previewing build artifacts only — no files will be deleted.",
+                Style::default()
+                    .fg(theme::BRAND)
+                    .add_modifier(Modifier::BOLD),
+            ))
+        }
+    } else if !session.done {
+        if session.cancel_requested {
+            Line::from(Span::styled(
+                "Stopping after the current artifact finishes — source files are untouched.",
+                Style::default()
+                    .fg(theme::BRAND)
+                    .add_modifier(Modifier::BOLD),
+            ))
+        } else {
+            Line::from(Span::styled(
+                "Removing build artifacts only — source files are untouched.",
+                Style::default().fg(theme::BODY),
+            ))
+        }
+    } else if session.cancelled {
+        Line::from(Span::styled(
+            "Stopped early — completed artifacts were removed; source files are untouched.",
+            Style::default()
+                .fg(theme::BRAND)
+                .add_modifier(Modifier::BOLD),
+        ))
+    } else {
+        Line::from(Span::styled(
+            "Done — build artifacts removed; source files were untouched.",
+            Style::default().fg(theme::OK).add_modifier(Modifier::BOLD),
+        ))
+    };
+    f.render_widget(Paragraph::new(subtitle), chunks[0]);
+
+    let width = inner.width as usize;
+    let bar_width = (width / 3).clamp(12, 32);
+    let pct = session.progress_percent();
+    let filled = ((pct / 100.0 * bar_width as f64).round() as usize).min(bar_width);
+    let verb = if session.dry_run {
+        "would reclaim"
+    } else {
+        "reclaimed"
+    };
+    let bar_color = if session.dry_run {
+        theme::BRAND
+    } else {
+        theme::OK
+    };
+    let mut progress_spans = vec![
+        Span::styled("\u{2588}".repeat(filled), Style::default().fg(bar_color)),
+        Span::styled(
+            "\u{2591}".repeat(bar_width.saturating_sub(filled)),
+            Style::default().fg(theme::CHROME),
+        ),
+        Span::styled(
+            format!(" {pct:>5.1}%"),
+            Style::default().fg(bar_color).add_modifier(Modifier::BOLD),
+        ),
+        dim(format!(
+            " · {}/{} targets · {} {verb}",
+            session.processed_count(),
+            session.total_targets,
+            format_size(session.reclaimed_bytes),
+        )),
+    ];
+    if session.failed_count > 0 {
+        progress_spans.push(Span::styled(
+            format!(" · {} failed", session.failed_count),
+            Style::default()
+                .fg(theme::HUGE)
+                .add_modifier(Modifier::BOLD),
+        ));
+    }
+    f.render_widget(Paragraph::new(Line::from(progress_spans)), chunks[1]);
+
+    let status_line = if session.done {
+        let noun = if session.removed_count == 1 {
+            "target"
+        } else {
+            "targets"
+        };
+        let label = if session.dry_run {
+            format!(
+                "Would remove {} {noun} ({})",
+                session.removed_count,
+                format_size(session.reclaimed_bytes)
+            )
+        } else {
+            format!(
+                "Removed {} {noun} ({})",
+                session.removed_count,
+                format_size(session.reclaimed_bytes)
+            )
+        };
+        Line::from(Span::styled(label, Style::default().fg(theme::BRIGHT)))
+    } else {
+        const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+        let frame = SPINNER[state.spinner_index % SPINNER.len()];
+        if let Some((proj, art)) = &session.current {
+            let verb = if session.dry_run {
+                "Checking  "
+            } else {
+                "Removing  "
+            };
+            let max_label = width.saturating_sub(14);
+            let combined = format!("{proj}/{art}");
+            if display_width(&combined) <= max_label {
+                Line::from(vec![
+                    Span::styled(format!("{frame} "), Style::default().fg(theme::ACCENT)),
+                    dim(verb),
+                    Span::styled(format!("{proj}/"), Style::default().fg(theme::BODY)),
+                    Span::styled(
+                        art.clone(),
+                        Style::default()
+                            .fg(theme::ACCENT)
+                            .add_modifier(Modifier::BOLD),
+                    ),
+                ])
+            } else {
+                Line::from(vec![
+                    Span::styled(format!("{frame} "), Style::default().fg(theme::ACCENT)),
+                    dim(verb),
+                    Span::styled(
+                        truncate(&combined, max_label),
+                        Style::default().fg(theme::ACCENT),
+                    ),
+                ])
+            }
+        } else {
+            Line::from(vec![
+                Span::styled(format!("{frame} "), Style::default().fg(theme::ACCENT)),
+                dim("Preparing…"),
+            ])
+        }
+    };
+    f.render_widget(Paragraph::new(status_line), chunks[2]);
+
+    f.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            "─".repeat(width),
+            Style::default().fg(theme::CHROME),
+        ))),
+        chunks[3],
+    );
+
+    let log_height = chunks[4].height as usize;
+    let offset = if session.done {
+        session
+            .scroll
+            .min(session.entries.len().saturating_sub(log_height))
+    } else {
+        session.entries.len().saturating_sub(log_height)
+    };
+    let log_lines: Vec<Line> = session
+        .entries
+        .iter()
+        .skip(offset)
+        .take(log_height)
+        .map(|entry| {
+            let (icon, icon_color, right_text, right_color) = match &entry.outcome {
+                TargetOutcome::Removed => ("✓ ", theme::OK, format_size(entry.bytes), theme::OK),
+                TargetOutcome::WouldRemove => {
+                    ("○ ", theme::BRAND, format_size(entry.bytes), theme::BRAND)
+                }
+                TargetOutcome::SkippedMissing => {
+                    ("– ", theme::DIM, "missing".to_string(), theme::DIM)
+                }
+                TargetOutcome::Failed(err) => {
+                    ("✗ ", theme::HUGE, format!("err: {err}"), theme::HUGE)
+                }
+            };
+            let right_max = (width / 3).max(10);
+            let right_fit = truncate(&right_text, right_max);
+            let right_w = display_width(&right_fit);
+            let path_budget = width.saturating_sub(2 + 2 + right_w);
+            let combined = format!("{}/{}", entry.project_label, entry.artifact_label);
+
+            let mut spans = vec![Span::styled(icon, Style::default().fg(icon_color))];
+            let path_w = if display_width(&combined) <= path_budget {
+                spans.push(Span::styled(
+                    format!("{}/", entry.project_label),
+                    Style::default().fg(theme::DIM),
+                ));
+                spans.push(Span::styled(
+                    entry.artifact_label.clone(),
+                    Style::default().fg(theme::BRIGHT),
+                ));
+                display_width(&combined)
+            } else {
+                let fitted = truncate(&combined, path_budget);
+                let w = display_width(&fitted);
+                spans.push(Span::styled(fitted, Style::default().fg(theme::BODY)));
+                w
+            };
+            let gap = width.saturating_sub(2 + path_w + right_w);
+            spans.push(Span::raw(" ".repeat(gap)));
+            spans.push(Span::styled(right_fit, Style::default().fg(right_color)));
+            Line::from(spans)
+        })
+        .collect();
+    f.render_widget(Paragraph::new(log_lines), chunks[4]);
+
+    let footer = if session.done {
+        Line::from(vec![
+            Span::styled("↑/↓", Style::default().fg(theme::ACCENT)),
+            dim(" scroll  ·  "),
+            Span::styled("Enter", Style::default().fg(theme::ACCENT)),
+            dim(" back to projects  ·  "),
+            Span::styled("q / Esc", Style::default().fg(theme::ACCENT)),
+            dim(" quit"),
+        ])
+    } else {
+        Line::from(vec![
+            Span::styled("Esc / q", Style::default().fg(theme::ACCENT)),
+            dim("  stop after current target"),
+        ])
+    };
+    f.render_widget(
+        Paragraph::new(footer).alignment(Alignment::Center),
+        chunks[5],
     );
 }
 
@@ -916,6 +1186,105 @@ mod tests {
     }
 
     #[test]
+    fn cleanup_pane_shows_active_and_complete_states_without_danger() {
+        use crate::tui::cleanup::{CleanupEntry, CleanupSession};
+
+        let mut state = sample_state(false);
+        state.disk_usage = Some(sample_disk_usage());
+
+        let mut active = CleanupSession::from_entries(
+            false,
+            2,
+            vec![CleanupEntry {
+                target_path: PathBuf::from("/tmp/workspace/app/dist"),
+                project_label: "app".to_string(),
+                artifact_label: "dist".to_string(),
+                outcome: TargetOutcome::Removed,
+                bytes: 500_000,
+            }],
+        );
+        active.current = Some(("app".to_string(), "node_modules".to_string()));
+        state.cleanup = Some(active);
+
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        terminal
+            .draw(|f| {
+                let layout = AppLayout::new(f.area(), true);
+                render_disk_bar(f, layout.disk_bar, &state);
+                render_cleanup_pane(f, layout.body, &state);
+            })
+            .unwrap();
+        let active_text = buffer_text(&terminal);
+        assert!(
+            active_text.contains("Cleaning Build Artifacts"),
+            "active:\n{active_text}"
+        );
+        assert!(
+            active_text.contains("source files are untouched"),
+            "active:\n{active_text}"
+        );
+        assert!(
+            active_text.contains("node_modules"),
+            "active:\n{active_text}"
+        );
+        assert_no_danger_color(&terminal);
+
+        let mut done = CleanupSession::from_entries(
+            false,
+            1,
+            vec![CleanupEntry {
+                target_path: PathBuf::from("/tmp/workspace/app/node_modules"),
+                project_label: "app".to_string(),
+                artifact_label: "node_modules".to_string(),
+                outcome: TargetOutcome::Removed,
+                bytes: 2_000_000,
+            }],
+        );
+        done.done = true;
+        state.cleanup = Some(done);
+        terminal
+            .draw(|f| {
+                let layout = AppLayout::new(f.area(), true);
+                render_cleanup_pane(f, layout.body, &state);
+            })
+            .unwrap();
+        let done_text = buffer_text(&terminal);
+        assert!(done_text.contains("Cleanup Complete"), "done:\n{done_text}");
+        assert!(
+            done_text.contains("Enter back to projects"),
+            "done:\n{done_text}"
+        );
+        assert_no_danger_color(&terminal);
+
+        let mut dry = CleanupSession::from_entries(
+            true,
+            1,
+            vec![CleanupEntry {
+                target_path: PathBuf::from("/tmp/workspace/app/node_modules"),
+                project_label: "app".to_string(),
+                artifact_label: "node_modules".to_string(),
+                outcome: TargetOutcome::WouldRemove,
+                bytes: 2_000_000,
+            }],
+        );
+        dry.done = true;
+        state.cleanup = Some(dry);
+        terminal
+            .draw(|f| {
+                let layout = AppLayout::new(f.area(), true);
+                render_cleanup_pane(f, layout.body, &state);
+            })
+            .unwrap();
+        let dry_text = buffer_text(&terminal);
+        assert!(dry_text.contains("Dry Run Preview"), "dry:\n{dry_text}");
+        assert!(
+            dry_text.contains("no files were deleted"),
+            "dry:\n{dry_text}"
+        );
+        assert_no_danger_color(&terminal);
+    }
+
+    #[test]
     fn disk_bar_shows_usage_and_reclaimable_delta_on_80x24() {
         let mut state = sample_state(false);
         state.toggle_selection(); // back to 0 selected
@@ -968,6 +1337,10 @@ mod tests {
         let modal_text = buffer_text(&terminal);
         assert!(
             modal_text.contains("Confirm deletion"),
+            "modal:\n{modal_text}"
+        );
+        assert!(
+            modal_text.contains("Source files are kept."),
             "modal:\n{modal_text}"
         );
         assert!(
