@@ -16,6 +16,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Docker/container artifact cleaning
 - Statistics dashboard (space saved over time)
 
+## [0.3.0] - 2026-12-24
+
+### Added
+
+- **Root device storage progress bar** — full-width `Device Storage (/)` panel
+  across the top of the main TUI (showing used, free, total, and live
+  reclaimable `(+<size>)` delta as projects are selected) and a compact 1-line
+  `Disk (/)` bar in `spektr analyze` (supports Unix via `statvfs` and Windows
+  via `GetDiskFreeSpaceExW`)
+- **Full-screen in-TUI artifact cleanup view** (`Cleaning Build Artifacts` /
+  `Cleanup Complete` / `Dry Run Preview`) running on a background worker thread
+  with live progress, exact artifact subpaths (`project/node_modules`,
+  `project/target`), cooperative cancellation (`Esc`/`q`), scrollable completion
+  log, and live root disk-bar updates
+
+### Changed
+
+- Replaced post-exit stdout deletion output with a calm 1-line exit summary and
+  clarified confirmation modal copy (`Source files are kept. This cannot be undone.`)
+
 ## [0.2.0] - 2026-12-24
 
 ### Added
@@ -136,7 +156,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Minimum Rust version: 1.70+
 - Supported platforms: Linux (x86_64, ARM64), macOS (Intel, Apple Silicon), Windows (x86_64)
 
-[Unreleased]: https://github.com/jcyrus/spektr/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/jcyrus/spektr/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/jcyrus/spektr/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/jcyrus/spektr/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/jcyrus/spektr/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/jcyrus/spektr/releases/tag/v0.1.0
