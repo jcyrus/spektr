@@ -570,7 +570,7 @@ pub fn render_confirmation_modal(f: &mut Frame, state: &AppState) {
 
     let (area, title, border, text) = if selected_count == 0 {
         (
-            centered_rect(50, 30, f.area()),
+            centered_rect(50, 30, 8, f.area()),
             "Nothing selected",
             theme::BRAND,
             vec![
@@ -589,7 +589,7 @@ pub fn render_confirmation_modal(f: &mut Frame, state: &AppState) {
         )
     } else if state.dry_run {
         (
-            centered_rect(60, 40, f.area()),
+            centered_rect(60, 40, 10, f.area()),
             "Dry run",
             theme::BRAND,
             vec![
@@ -627,7 +627,7 @@ pub fn render_confirmation_modal(f: &mut Frame, state: &AppState) {
         )
     } else {
         (
-            centered_rect(60, 40, f.area()),
+            centered_rect(60, 40, 10, f.area()),
             "Confirm",
             theme::DANGER,
             vec![
@@ -685,13 +685,15 @@ pub fn render_confirmation_modal(f: &mut Frame, state: &AppState) {
     );
 }
 
-fn centered_rect(percent_x: u16, percent_y: u16, r: Rect) -> Rect {
+fn centered_rect(percent_x: u16, percent_y: u16, min_height: u16, r: Rect) -> Rect {
+    let height = (r.height * percent_y / 100).max(min_height).min(r.height);
+    let top_pad = r.height.saturating_sub(height) / 2;
     let popup_layout = ratatui::layout::Layout::default()
         .direction(ratatui::layout::Direction::Vertical)
         .constraints([
-            Constraint::Percentage((100 - percent_y) / 2),
-            Constraint::Percentage(percent_y),
-            Constraint::Percentage((100 - percent_y) / 2),
+            Constraint::Length(top_pad),
+            Constraint::Length(height),
+            Constraint::Min(0),
         ])
         .split(r);
 
@@ -786,7 +788,7 @@ mod tests {
         );
         assert_no_danger_color(&terminal);
 
-        let mut modal_terminal = Terminal::new(TestBackend::new(80, 30)).unwrap();
+        let mut modal_terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
         modal_terminal
             .draw(|f| {
                 render_confirmation_modal(f, &state);
@@ -819,7 +821,7 @@ mod tests {
     #[test]
     fn normal_mode_widgets_keep_delete_confirmation() {
         let state = sample_state(false);
-        let mut terminal = Terminal::new(TestBackend::new(120, 40)).unwrap();
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
 
         terminal
             .draw(|f| {
@@ -842,6 +844,32 @@ mod tests {
         );
         assert!(
             modal_text.contains("This cannot be undone."),
+            "modal:\n{modal_text}"
+        );
+        assert!(
+            modal_text.contains("Press y to confirm, n to cancel"),
+            "modal:\n{modal_text}"
+        );
+    }
+
+    #[test]
+    fn empty_selection_modal_shows_prompt_on_80x24() {
+        let root = PathBuf::from("/tmp/workspace");
+        let state = AppState::new(root, false);
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+
+        terminal
+            .draw(|f| {
+                render_confirmation_modal(f, &state);
+            })
+            .unwrap();
+        let modal_text = buffer_text(&terminal);
+        assert!(
+            modal_text.contains("No projects selected"),
+            "modal:\n{modal_text}"
+        );
+        assert!(
+            modal_text.contains("Press Enter or Esc to continue"),
             "modal:\n{modal_text}"
         );
     }
