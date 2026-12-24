@@ -16,7 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Docker/container artifact cleaning
 - Statistics dashboard (space saved over time)
 
-## [0.2.0] - 2026-09-07
+## [0.2.0] - 2026-12-24
 
 ### Added
 
@@ -41,6 +41,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ~10% at GB against what users saw elsewhere
 - The project list didn't track `ListState`, so scanning a folder with more
   projects than fit on screen made rows below the fold unreachable
+- `--dry-run` is now enforced in the interactive TUI: dry-run indicators and a
+  non-destructive preview modal replace deletion warnings, and confirming
+  cleanup prints what would be deleted without removing any files
+- Confirmation modals now enforce a minimum height so their bottom key prompts
+  stay visible on 80×24 terminals
+
+### Changed
+
+- Removed unused `tokio`, `serde`, and `serde_json` dependencies and redundant
+  `homepage` metadata from `Cargo.toml`
 
 ## [0.1.1] - 2026-01-08
 
@@ -126,6 +136,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Minimum Rust version: 1.70+
 - Supported platforms: Linux (x86_64, ARM64), macOS (Intel, Apple Silicon), Windows (x86_64)
 
-[Unreleased]: https://github.com/jcyrus/spektr/compare/v0.1.1...HEAD
+[Unreleased]: https://github.com/jcyrus/spektr/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/jcyrus/spektr/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/jcyrus/spektr/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/jcyrus/spektr/releases/tag/v0.1.0

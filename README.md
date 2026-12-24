@@ -169,7 +169,7 @@ SPEKTR currently supports detection and cleaning for:
 | **Flutter** 💙 | `pubspec.yaml` | `build/`, `.dart_tool/`                  |
 | **Android** 🤖 | `build.gradle` | `app/build/`, `.gradle/`                 |
 
-_> More stacks (Python, Docker, Go) coming in v0.2.0_
+_> More stacks (Python, Docker, Go) are on the roadmap — see [CHANGELOG.md](CHANGELOG.md)._
 
 ## 📊 Performance Benchmarks
 
